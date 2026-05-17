@@ -1,0 +1,108 @@
+name: open-auth-server
+
+# Shared build/runtime config for the application service.
+# Pulled into `app` and any future provider-specific app variants.
+x-app-base: &app-base
+  build:
+    context: .
+    target: runner
+  env_file: .env
+  restart: unless-stopped
+
+services:
+  # =============================================================
+  # Application
+  # =============================================================
+  app:
+    <<: *app-base
+    container_name: open-auth-server
+    ports:
+      - "${PORT:-3004}:3004"
+    depends_on:
+      postgres:
+        condition: service_healthy
+        # Only enforced when the `postgres` profile is active. When the user
+        # brings their own DB (no profile), `app` starts without waiting.
+        required: false
+
+  # =============================================================
+  # PostgreSQL  (profile: postgres)
+  # =============================================================
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-openauth}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-openauth}
+      POSTGRES_DB: ${POSTGRES_DB:-openauth}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-openauth}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # =============================================================
+  # One-shot migration runner  (profile: migrate)
+  # ─────────────────────────────────────────────────────────────
+  # MIGRATIONS ARE MANUAL. `docker compose up` never starts this.
+  # Run explicitly:
+  #     docker compose --profile migrate run --rm migrate
+  # =============================================================
+  migrate:
+    build:
+      context: .
+      target: migrate
+    profiles: ["migrate"]
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+
+  # =============================================================
+  # Placeholders — future DB providers
+  # ─────────────────────────────────────────────────────────────
+  # When the app's data layer gains MySQL or MongoDB repositories,
+  # add the matching service block here with `profiles: ["mysql"]`
+  # or `["mongo"]`. The `app` service does NOT change — it picks
+  # its implementation from DATABASE_PROVIDER at boot.
+  #
+  # Example skeleton (uncomment + adapt when ready):
+  #
+  # mysql:
+  #   image: mysql:8
+  #   profiles: ["mysql"]
+  #   environment:
+  #     MYSQL_DATABASE: ${MYSQL_DATABASE:-openauth}
+  #     MYSQL_USER: ${MYSQL_USER:-openauth}
+  #     MYSQL_PASSWORD: ${MYSQL_PASSWORD:-openauth}
+  #     MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
+  #   volumes:
+  #     - mysql_data:/var/lib/mysql
+  #   healthcheck:
+  #     test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+  #     interval: 5s
+  #     timeout: 3s
+  #     retries: 10
+  #
+  # mongo:
+  #   image: mongo:7
+  #   profiles: ["mongo"]
+  #   environment:
+  #     MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-openauth}
+  #     MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-openauth}
+  #   volumes:
+  #     - mongo_data:/data/db
+  #   healthcheck:
+  #     test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+  #     interval: 5s
+  #     timeout: 3s
+  #     retries: 10
+
+volumes:
+  pg_data:
+  # mysql_data:
+  # mongo_data:
