@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { AppConfig } from '../config/env.schema';
+import { DATABASE_HEALTH } from '../modules/health/interfaces/health-check.interface';
 import { REFRESH_TOKEN_REPOSITORY } from '../modules/token/interfaces/refresh-token-repository.interface';
 import { SESSION_REPOSITORY } from '../modules/token/interfaces/session-repository.interface';
 import { USER_REPOSITORY } from '../modules/user/interfaces/user-repository.interface';
@@ -16,6 +17,7 @@ import {
   PostgresShutdown,
   postgresClientProvider,
 } from './postgres/postgres.client';
+import { PgDatabaseHealthCheck } from './postgres/postgres.health';
 import { PgRefreshTokenRepository } from './postgres/repositories/refresh-token.repository';
 import { PgSessionRepository } from './postgres/repositories/session.repository';
 import { PgUserRepository } from './postgres/repositories/user.repository';
@@ -34,6 +36,7 @@ const postgresProviders: Provider[] = [
   { provide: USER_ROLE_REPOSITORY, useClass: PgUserRoleRepository },
   { provide: SESSION_REPOSITORY, useClass: PgSessionRepository },
   { provide: REFRESH_TOKEN_REPOSITORY, useClass: PgRefreshTokenRepository },
+  { provide: DATABASE_HEALTH, useClass: PgDatabaseHealthCheck },
 ];
 
 @Global()
@@ -44,6 +47,7 @@ const postgresProviders: Provider[] = [
     USER_ROLE_REPOSITORY,
     SESSION_REPOSITORY,
     REFRESH_TOKEN_REPOSITORY,
+    DATABASE_HEALTH,
   ],
 })
 export class DatabaseModule implements OnModuleInit {

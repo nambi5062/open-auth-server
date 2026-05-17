@@ -374,6 +374,78 @@ Returns the authenticated user's public profile (including current `roles[]`).
 
 ---
 
+## Docker / Self-Hosting
+
+You can run the entire stack with Docker Compose. The compose file is **provider-agnostic** — DB services are gated behind profiles (`postgres` today, `mysql` / `mongo` later) so you opt in to the database you want.
+
+> **Migrations are MANUAL.** The compose file ships a one-shot `migrate` service that is NOT started by `up`. You invoke it explicitly the first time, and again whenever you pull code that adds a new migration file.
+
+### Quick start (with bundled Postgres)
+
+```bash
+# 1. Configure
+cp .env.example .env
+# → edit JWT_SECRET (16+ chars), POSTGRES_PASSWORD, etc.
+# → set DATABASE_URL=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+
+# 2. Start Postgres + the app
+docker compose --profile postgres up -d --build
+
+# 3. Apply migrations (one-time after first start; rerun after pulling new migrations)
+docker compose --profile migrate run --rm migrate
+
+# 4. Verify
+curl http://localhost:3004/health
+# → { "status": "ok", "db": "ok", ... }
+```
+
+### Day-to-day
+
+```bash
+docker compose --profile postgres logs -f app    # tail logs
+docker compose --profile postgres restart app    # restart app only
+docker compose --profile postgres down           # stop everything (keeps volume)
+docker compose --profile postgres down -v        # stop + WIPE the database
+```
+
+### Bring your own database
+
+If you already run Postgres elsewhere, skip the `postgres` profile and point `DATABASE_URL` at your own host:
+
+```bash
+# .env
+DATABASE_PROVIDER=postgresql
+DATABASE_URL=postgres://user:pass@your-db.example.com:5432/openauth
+
+docker compose up -d --build app
+docker compose --profile migrate run --rm migrate
+```
+
+### Compose environment variables
+
+In addition to the runtime variables documented in [Environment Variables](#environment-variables), the bundled Postgres uses:
+
+| Variable             | Default     | Purpose                                |
+|----------------------|-------------|----------------------------------------|
+| `POSTGRES_USER`      | `openauth`  | Username for the bundled Postgres      |
+| `POSTGRES_PASSWORD`  | `openauth`  | Password for the bundled Postgres      |
+| `POSTGRES_DB`        | `openauth`  | Database name                          |
+
+Your `DATABASE_URL` should match these (host = `postgres`, port = `5432`).
+
+### What's inside
+
+- **Multi-stage `Dockerfile`** with four targets — `deps`, `builder`, `migrate`, `runner`. The production `runner` image is non-root, ships only `dist/` + prod `node_modules`, and exposes a `HEALTHCHECK` that hits `/health`.
+- **Base image:** `node:22-bookworm-slim` — small, but with full glibc so `bcrypt`'s prebuilt native binding loads cleanly.
+- **`/health` endpoint** does a real `SELECT 1` against the DB (with a 2s timeout) and returns `503` if unreachable. Used by Docker's health check.
+- **`migrate` stage** is a separate slim image containing only `drizzle-kit` + the migration files. The production image does NOT ship the schema source or `drizzle-kit`.
+
+### Roadmap (future profiles)
+
+When the data layer gains MySQL / MongoDB repository implementations, the compose file will grow `mysql` and `mongo` profiles alongside `postgres`. Service code and the `app` service block do not change — switch databases by changing `DATABASE_PROVIDER` and the active profile.
+
+---
+
 ## Testing
 
 ```bash
