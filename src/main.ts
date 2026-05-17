@@ -1,3 +1,7 @@
+// Load .env BEFORE AppModule resolves its imports — DatabaseModule.forRoot()
+// reads process.env.DATABASE_PROVIDER at module-build time to pick the
+// repository bindings, so the env must already be populated.
+import 'dotenv/config';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';

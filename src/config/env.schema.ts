@@ -11,7 +11,7 @@ export const envSchema = z
     PORT: z.coerce.number().int().positive().default(3004),
     ALLOWED_ORIGINS: z.string().default('*'),
 
-    DATABASE_PROVIDER: z.enum(['postgresql']),
+    DATABASE_PROVIDER: z.enum(['postgresql', 'mongodb']),
     DATABASE_URL: z.string().min(1),
 
     JWT_SECRET: z.string().min(16, 'JWT_SECRET must be at least 16 characters'),
