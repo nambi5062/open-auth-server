@@ -1,7 +1,7 @@
 {
-  "name": "open-auth-server",
-  "version": "0.0.1",
-  "description": "",
+  "name": "vaayil",
+  "version": "1.0.0",
+  "description": "Vaayil — a self-hosted authentication server with refresh-token rotation, reuse detection, and pluggable PostgreSQL/MongoDB providers.",
   "author": "",
   "private": true,
   "license": "UNLICENSED",
