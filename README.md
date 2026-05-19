@@ -63,7 +63,8 @@ HTTP request →  │   AuthController │  (DTOs validated by class-validator)
   ┌─────────────────────────────────┐
   │   DatabaseModule (Global)       │   switches on DATABASE_PROVIDER
   │                                 │
-  │   postgres/ → raw SQL impls     │   (mongo/ added later)
+  │   postgres/ → raw SQL impls     │
+  │   mongo/    → mongoose impls    │
   └─────────────────────────────────┘
 ```
 
@@ -116,6 +117,14 @@ This is the industry-standard reuse-detection pattern. A stolen refresh token ca
 ---
 
 ## Database Schema
+
+The tables below are the **Postgres** schema (canonical, with the strictest constraints). The **MongoDB** schema mirrors them collection-for-collection (`users`, `user_roles`, `sessions`, `refresh_tokens`) with equivalent indexes — sparse unique on `username`/`email`, compound unique on `(userId, role)`, unique on `tokenHash`, partial index on active sessions. Mongoose schemas live in `src/database/mongo/schemas/`.
+
+**ID format differs by provider, but the type does not.** All row types (`UserRow.id`, `SessionRow.id`, etc.) are declared `string`, and the mapper functions in each repository convert the underlying representation to a string at the boundary. Concretely:
+- **Postgres** uses `uuid` columns — `id` is a 36-char UUID like `7a8b9c10-1d2e-3f4a-5b6c-7d8e9f0a1b2c`.
+- **MongoDB** uses native `ObjectId` `_id`s — `id` is the 24-char hex form like `663ca0fa1d2e3f4a5b6c7d8e`. Foreign-key fields (`userId`, `sessionId`, `parentId`, `replacedById`) are stored as `String`, holding the hex representation of the referenced `_id`.
+
+Consumers (services, controllers, JWT payloads) never need to know which form they're holding — the `string` contract is identical.
 
 ### `users`
 | column          | type           | notes                                                |
@@ -180,16 +189,23 @@ src/
 │   └── config.module.ts
 │
 ├── database/
-│   ├── database.module.ts               # global; binds repositories from DATABASE_PROVIDER
-│   ├── postgres/
+│   ├── database.module.ts               # global; forRoot() switches on DATABASE_PROVIDER
+│   ├── postgres/                        # provider: postgresql
 │   │   ├── postgres.client.ts           # postgres-js Sql instance + graceful shutdown
+│   │   ├── postgres.health.ts           # IDatabaseHealthCheck → SELECT 1
 │   │   └── repositories/                # raw SQL implementations
 │   │       ├── user.repository.ts
 │   │       ├── user-role.repository.ts
 │   │       ├── session.repository.ts
 │   │       └── refresh-token.repository.ts
-│   ├── schema/                          # Drizzle schemas — for migration generation only
-│   ├── migrations/                      # drizzle-kit output (committed)
+│   ├── mongo/                           # provider: mongodb
+│   │   ├── mongo.client.ts              # mongoose Connection + graceful shutdown
+│   │   ├── mongo.health.ts              # IDatabaseHealthCheck → admin.ping()
+│   │   ├── mongo.models.ts              # factory: registers the 4 mongoose Models
+│   │   ├── schemas/                     # mongoose Schemas (one per collection)
+│   │   └── repositories/                # mongoose-backed implementations
+│   ├── schema/                          # Drizzle schemas — Postgres migration generation only
+│   ├── migrations/                      # drizzle-kit output (committed) — Postgres only
 │   └── types/                           # plain TS row types returned by repositories
 │
 ├── common/
@@ -215,7 +231,9 @@ src/
 ### Prerequisites
 - **Node.js 20+**
 - **pnpm 9+** (or npm/yarn — adjust commands accordingly)
-- **PostgreSQL 14+** running locally or accessible via URL
+- **One of:**
+  - **PostgreSQL 14+** (set `DATABASE_PROVIDER=postgresql`)
+  - **MongoDB 6+ as a replica set** (set `DATABASE_PROVIDER=mongodb`; Atlas, the bundled docker-compose mongo, or any self-hosted replica set works)
 
 ### Install
 
@@ -266,8 +284,8 @@ All variables are validated by zod at startup. A misconfiguration fails fast wit
 |---------------------------|----------|---------------|-----------------------------------------------------------------------|
 | `PORT`                    | no       | `3004`        |                                                                       |
 | `ALLOWED_ORIGINS`         | no       | `*`           | `*` or comma-separated list of origins for CORS                       |
-| `DATABASE_PROVIDER`       | yes      | —             | Currently only `postgresql`                                           |
-| `DATABASE_URL`            | yes      | —             | `postgres://user:pass@host:5432/dbname`                               |
+| `DATABASE_PROVIDER`       | yes      | —             | `postgresql` or `mongodb`. Picks the repository implementations at boot. |
+| `DATABASE_URL`            | yes      | —             | Postgres: `postgres://user:pass@host:5432/dbname` · Mongo: `mongodb://…` or `mongodb+srv://…` (must point at a replica set) |
 | `JWT_SECRET`              | yes      | —             | Min 16 characters                                                     |
 | `ACCESS_TOKEN_TTL_MIN`    | no       | `15`          | Access JWT lifetime in minutes                                        |
 | `REFRESH_TOKEN_TTL_DAYS`  | no       | `7`           | Refresh token lifetime in days                                        |
@@ -292,7 +310,11 @@ pnpm format         # prettier --write
 
 ---
 
-## Database Migrations
+## Database Migrations / Initialization
+
+The data-layer setup step depends on which provider is active.
+
+### PostgreSQL — Drizzle migrations
 
 The Drizzle schema lives in `src/database/schema/*.schema.ts`. Migrations are SQL files committed to `src/database/migrations/`.
 
@@ -306,6 +328,16 @@ pnpm db:migrate     # apply pending migrations to DATABASE_URL
 2. Run `pnpm db:generate` — drizzle-kit writes a new `NNNN_<name>.sql` under `migrations/`.
 3. Review the SQL. Commit it.
 4. Run `pnpm db:migrate` (locally and in your CI/deploy pipeline).
+
+### MongoDB — collection init + index sync
+
+Mongoose creates collections lazily on first write, but the **indexes** declared in the schemas (`partialFilterExpression` unique indexes on `users.username` / `users.email`, compound unique on `user_roles.{userId, role}`, the partial index on active sessions, unique on `refresh_tokens.tokenHash`) only land if `Model.syncIndexes()` is called. The bundled init script does both — `createCollection()` (idempotent) and `syncIndexes()` per model — using the same schemas the runtime uses, so there is no drift.
+
+```bash
+pnpm db:mongo:init   # create the 4 collections and sync indexes against DATABASE_URL
+```
+
+Re-run it any time the mongoose schemas change. The script is idempotent — `NamespaceExists` (code 48) is swallowed, and `syncIndexes()` is a no-op when nothing differs.
 
 ---
 
@@ -376,9 +408,9 @@ Returns the authenticated user's public profile (including current `roles[]`).
 
 ## Docker / Self-Hosting
 
-You can run the entire stack with Docker Compose. The compose file is **provider-agnostic** — DB services are gated behind profiles (`postgres` today, `mysql` / `mongo` later) so you opt in to the database you want.
+You can run the entire stack with Docker Compose. The compose file is **provider-agnostic** — DB services are gated behind profiles (`postgres` and `mongo` today, more later) so you opt in to the database you want.
 
-> **Migrations are MANUAL.** The compose file ships a one-shot `migrate` service that is NOT started by `up`. You invoke it explicitly the first time, and again whenever you pull code that adds a new migration file.
+> **Schema/index setup is MANUAL — and provider-specific.** For Postgres, the compose file ships a one-shot `migrate` service (drizzle-kit) that is NOT started by `up`; you invoke it explicitly. For MongoDB, run `pnpm db:mongo:init` against `DATABASE_URL` to create the collections and sync indexes (it's idempotent — re-run any time the mongoose schemas change). Both flows are documented under [Database Migrations / Initialization](#database-migrations--initialization).
 
 ### Quick start (with bundled Postgres)
 
@@ -399,9 +431,33 @@ curl http://localhost:3004/health
 # → { "status": "ok", "db": "ok", ... }
 ```
 
+### Quick start (with bundled MongoDB)
+
+```bash
+# 1. Configure
+cp .env.example .env
+# → edit JWT_SECRET (16+ chars)
+# → set DATABASE_PROVIDER=mongodb
+# → set DATABASE_URL=mongodb://mongo:27017/openauth?replicaSet=rs0&directConnection=true
+
+# 2. Start MongoDB + the app
+docker compose --profile mongo up -d --build
+
+# 3. Create collections + sync indexes
+pnpm db:mongo:init
+# (Run again any time mongoose schemas change. Idempotent.)
+
+# 4. Verify
+curl http://localhost:3004/health
+# → { "status": "ok", "db": "ok", ... }
+```
+
+> MongoDB is configured as a **single-node replica set** (`rs0`) so multi-document transactions work. The `refresh-token rotation` algorithm requires transactions for its reuse-detection guarantees. The compose healthcheck calls `rs.initiate()` idempotently on first start — no extra setup.
+
 ### Day-to-day
 
 ```bash
+# Replace --profile postgres with --profile mongo if you chose MongoDB.
 docker compose --profile postgres logs -f app    # tail logs
 docker compose --profile postgres restart app    # restart app only
 docker compose --profile postgres down           # stop everything (keeps volume)
@@ -410,10 +466,10 @@ docker compose --profile postgres down -v        # stop + WIPE the database
 
 ### Bring your own database
 
-If you already run Postgres elsewhere, skip the `postgres` profile and point `DATABASE_URL` at your own host:
+If you already run Postgres or MongoDB elsewhere, skip the corresponding profile and point `DATABASE_URL` at your own host:
 
 ```bash
-# .env
+# .env — Postgres example
 DATABASE_PROVIDER=postgresql
 DATABASE_URL=postgres://user:pass@your-db.example.com:5432/openauth
 
@@ -421,28 +477,41 @@ docker compose up -d --build app
 docker compose --profile migrate run --rm migrate
 ```
 
+```bash
+# .env — MongoDB example (any replica set: Atlas, self-hosted RS, etc.)
+DATABASE_PROVIDER=mongodb
+DATABASE_URL=mongodb+srv://user:pass@cluster.example.mongodb.net/openauth
+
+# NB: any special characters in <pass> (@, :, /, ?, #, %) must be URL-encoded
+# (e.g. @ → %40). An unencoded @ in the password causes the URL parser to
+# pick the wrong host, surfacing as "querySrv ENOTFOUND _mongodb._tcp.<garbage>".
+
+docker compose up -d --build app
+pnpm db:mongo:init                       # one-time: create collections + sync indexes
+```
+
 ### Compose environment variables
 
-In addition to the runtime variables documented in [Environment Variables](#environment-variables), the bundled Postgres uses:
+In addition to the runtime variables documented in [Environment Variables](#environment-variables), the bundled DB images use:
 
-| Variable             | Default     | Purpose                                |
-|----------------------|-------------|----------------------------------------|
-| `POSTGRES_USER`      | `openauth`  | Username for the bundled Postgres      |
-| `POSTGRES_PASSWORD`  | `openauth`  | Password for the bundled Postgres      |
-| `POSTGRES_DB`        | `openauth`  | Database name                          |
+| Variable             | Default     | Profile     | Purpose                                |
+|----------------------|-------------|-------------|----------------------------------------|
+| `POSTGRES_USER`      | `openauth`  | `postgres`  | Username for the bundled Postgres      |
+| `POSTGRES_PASSWORD`  | `openauth`  | `postgres`  | Password for the bundled Postgres      |
+| `POSTGRES_DB`        | `openauth`  | `postgres`  | Database name                          |
 
-Your `DATABASE_URL` should match these (host = `postgres`, port = `5432`).
+The bundled MongoDB has no auth enabled (intentional, for a one-command-up dev experience). For production-grade Mongo, use Atlas or run your own auth-enabled cluster and pass the connection string via `DATABASE_URL` — `bring your own database` above.
 
 ### What's inside
 
 - **Multi-stage `Dockerfile`** with four targets — `deps`, `builder`, `migrate`, `runner`. The production `runner` image is non-root, ships only `dist/` + prod `node_modules`, and exposes a `HEALTHCHECK` that hits `/health`.
 - **Base image:** `node:22-bookworm-slim` — small, but with full glibc so `bcrypt`'s prebuilt native binding loads cleanly.
-- **`/health` endpoint** does a real `SELECT 1` against the DB (with a 2s timeout) and returns `503` if unreachable. Used by Docker's health check.
-- **`migrate` stage** is a separate slim image containing only `drizzle-kit` + the migration files. The production image does NOT ship the schema source or `drizzle-kit`.
+- **`/health` endpoint** does a real DB ping (`SELECT 1` for Postgres, `admin.ping()` for Mongo) with a 2s timeout and returns `503` if unreachable. Used by Docker's health check.
+- **`migrate` stage** is a separate slim image containing only `drizzle-kit` + the SQL migration files. The production image does NOT ship the schema source or `drizzle-kit`. (For Mongo, run `pnpm db:mongo:init` from any host that can reach `DATABASE_URL` — there is no separate compose service for it today.)
 
 ### Roadmap (future profiles)
 
-When the data layer gains MySQL / MongoDB repository implementations, the compose file will grow `mysql` and `mongo` profiles alongside `postgres`. Service code and the `app` service block do not change — switch databases by changing `DATABASE_PROVIDER` and the active profile.
+MySQL would slot in as a third profile when the data layer gains a MySQL repository implementation. Service code and the `app` service block do not change — switch databases by changing `DATABASE_PROVIDER` and the active profile.
 
 ---
 
@@ -463,7 +532,7 @@ The unit suites cover:
 
 ---
 
-## Extending: Roles, OAuth, MongoDB
+## Extending: Roles, OAuth, more DB providers
 
 ### Adding a new role
 1. Add the role name to `AUTH_ALLOWED_ROLES` in `.env`.
@@ -472,20 +541,82 @@ The unit suites cover:
 
 No migration required — roles are values, not schema.
 
-### Adding OAuth providers
-The schema is ready: `users.password_hash` is nullable, so an OAuth-only user is valid. Suggested extension:
-1. New table `oauth_accounts` (id, user_id, provider, provider_account_id, ...).
-2. New module `modules/auth/oauth/` with one strategy file per provider (`google.strategy.ts`, `github.strategy.ts`).
-3. On callback, find-or-create the user, then call `TokenService.issueTokenPair` — same downstream as password login.
+### Switching database providers
 
-### Swapping to MongoDB
-The data access layer is repository-interface-driven. To swap:
-1. Implement `IUserRepository`, `IUserRoleRepository`, `ISessionRepository`, `IRefreshTokenRepository` against Mongoose under `src/database/mongo/repositories/`.
-2. Add a `'mongodb'` literal to the `DATABASE_PROVIDER` enum in `env.schema.ts`.
-3. Add a `case 'mongodb':` arm in `DatabaseModule` that binds the new implementations.
-4. Set `DATABASE_PROVIDER=mongodb` and `DATABASE_URL=mongodb://...` in `.env`.
+Two are wired today: **Postgres** (raw SQL via `postgres-js`, schema declared with Drizzle) and **MongoDB** (mongoose, transactional rotate via `conn.startSession() + session.withTransaction()`).
+
+#### How the wiring works
+
+The whole switch lives in **one file**: `src/database/database.module.ts`. It is a `@Global()` `DynamicModule` whose `forRoot()` static method reads `process.env.DATABASE_PROVIDER` at module-build time and returns the matching set of providers:
+
+```ts
+// database.module.ts (abbreviated)
+@Global()
+@Module({})
+export class DatabaseModule {
+  static forRoot(): DynamicModule {
+    const raw = process.env.DATABASE_PROVIDER;
+    if (raw !== 'postgresql' && raw !== 'mongodb') {
+      throw new Error(`DATABASE_PROVIDER must be one of "postgresql" or "mongodb" — got "${raw ?? '(unset)'}"`);
+    }
+    const providers = raw === 'postgresql' ? postgresProviders() : mongoProviders();
+    return { module: DatabaseModule, providers, exports: exportedTokens };
+  }
+}
+```
+
+Each branch returns the same five abstraction tokens bound to provider-specific implementations:
+
+| Token | Postgres binding | Mongo binding |
+|-------|------------------|---------------|
+| `USER_REPOSITORY`          | `PgUserRepository`         | `MongoUserRepository`         |
+| `USER_ROLE_REPOSITORY`     | `PgUserRoleRepository`     | `MongoUserRoleRepository`     |
+| `SESSION_REPOSITORY`       | `PgSessionRepository`      | `MongoSessionRepository`      |
+| `REFRESH_TOKEN_REPOSITORY` | `PgRefreshTokenRepository` | `MongoRefreshTokenRepository` |
+| `DATABASE_HEALTH`          | `PgDatabaseHealthCheck`    | `MongoDatabaseHealthCheck`    |
+
+Services inject these tokens — never the concrete classes:
+
+```ts
+@Inject(USER_REPOSITORY) private readonly users: IUserRepository,
+```
+
+…so swapping providers is a Nest DI binding swap, not a refactor. `main.ts` loads `dotenv/config` before `AppModule` is constructed, so `process.env.DATABASE_PROVIDER` is populated by the time `forRoot()` runs.
+
+Any value other than `postgresql` or `mongodb` causes the app to refuse to boot with a clear error — the "unhandled provider" case is handled by failing fast at startup, not by silent fallback.
+
+#### To switch
+
+1. Set `DATABASE_PROVIDER=postgresql` **or** `DATABASE_PROVIDER=mongodb` in `.env`.
+2. Set `DATABASE_URL` to a connection string for that provider.
+3. Run the matching init step:
+   - Postgres → `pnpm db:migrate`
+   - Mongo → `pnpm db:mongo:init`
+4. `pnpm start:dev`.
+
+Services, controllers, DTOs, tests, JWT payloads, and clients do not change.
+
+#### Mongo gotchas
+
+- The connection string must point at a **replica set** (`?replicaSet=...` for self-hosted, or any `mongodb+srv://` Atlas URL) — `session.withTransaction()` is required by `MongoRefreshTokenRepository.rotate()` and by `MongoUserRepository.createWithDefaultRole()`.
+- The bundled docker-compose `mongo` service is preconfigured as a single-node replica set (`rs0`) and self-initiates on first start.
+- Any special character (`@ : / ? # %`) inside the URL password must be URL-encoded.
+
+### Adding another DB provider (e.g. MySQL)
+The data access layer is repository-interface-driven. To add a new provider:
+1. Implement `IUserRepository`, `IUserRoleRepository`, `ISessionRepository`, `IRefreshTokenRepository`, `IDatabaseHealthCheck` against your driver under `src/database/<provider>/repositories/`.
+2. Add the literal to the `DATABASE_PROVIDER` enum in `env.schema.ts`.
+3. Add a `<provider>Providers()` function and a branch in `DatabaseModule.forRoot()` that returns the new provider list. Update the unhandled-value error message to include the new literal.
+4. (Optional) Add an init script under `scripts/` and a `db:<provider>:init` entry in `package.json`.
+5. (Optional) Add a service block + profile in `docker-compose.yml`.
 
 Services, controllers, DTOs, and tests do not change.
+
+### Adding OAuth providers
+The schema is ready: `users.password_hash` is nullable, so an OAuth-only user is valid. Suggested extension:
+1. New table/collection `oauth_accounts` (id, user_id, provider, provider_account_id, ...).
+2. New module `modules/auth/oauth/` with one strategy file per provider (`google.strategy.ts`, `github.strategy.ts`).
+3. On callback, find-or-create the user, then call `TokenService.issueTokenPair` — same downstream as password login.
 
 ---
 

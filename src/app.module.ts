@@ -14,7 +14,7 @@ import { UserModule } from './modules/user/user.module';
 @Module({
   imports: [
     ConfigModule,
-    DatabaseModule,
+    DatabaseModule.forRoot(),
     TokenModule,
     UserModule,
     AuthModule,

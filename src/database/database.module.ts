@@ -1,18 +1,19 @@
-import {
-  Global,
-  Inject,
-  Logger,
-  Module,
-  OnModuleInit,
-  Provider,
-} from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import type { AppConfig } from '../config/env.schema';
+import { DynamicModule, Global, Logger, Module, Provider } from '@nestjs/common';
 import { DATABASE_HEALTH } from '../modules/health/interfaces/health-check.interface';
 import { REFRESH_TOKEN_REPOSITORY } from '../modules/token/interfaces/refresh-token-repository.interface';
 import { SESSION_REPOSITORY } from '../modules/token/interfaces/session-repository.interface';
 import { USER_REPOSITORY } from '../modules/user/interfaces/user-repository.interface';
 import { USER_ROLE_REPOSITORY } from '../modules/user/interfaces/user-role-repository.interface';
+import {
+  MongoShutdown,
+  mongoConnectionProvider,
+} from './mongo/mongo.client';
+import { MongoDatabaseHealthCheck } from './mongo/mongo.health';
+import { mongoModelsProvider } from './mongo/mongo.models';
+import { MongoRefreshTokenRepository } from './mongo/repositories/refresh-token.repository';
+import { MongoSessionRepository } from './mongo/repositories/session.repository';
+import { MongoUserRepository } from './mongo/repositories/user.repository';
+import { MongoUserRoleRepository } from './mongo/repositories/user-role.repository';
 import {
   PostgresShutdown,
   postgresClientProvider,
@@ -23,47 +24,62 @@ import { PgSessionRepository } from './postgres/repositories/session.repository'
 import { PgUserRepository } from './postgres/repositories/user.repository';
 import { PgUserRoleRepository } from './postgres/repositories/user-role.repository';
 
-/**
- * Repository bindings are currently Postgres-only. When a second provider
- * (mongo) lands, swap these bindings inside a switch on DATABASE_PROVIDER.
- * Services depend only on the interface tokens, so nothing outside this file
- * needs to change.
- */
-const postgresProviders: Provider[] = [
-  postgresClientProvider,
-  PostgresShutdown,
-  { provide: USER_REPOSITORY, useClass: PgUserRepository },
-  { provide: USER_ROLE_REPOSITORY, useClass: PgUserRoleRepository },
-  { provide: SESSION_REPOSITORY, useClass: PgSessionRepository },
-  { provide: REFRESH_TOKEN_REPOSITORY, useClass: PgRefreshTokenRepository },
-  { provide: DATABASE_HEALTH, useClass: PgDatabaseHealthCheck },
+type SupportedProvider = 'postgresql' | 'mongodb';
+
+const exportedTokens = [
+  USER_REPOSITORY,
+  USER_ROLE_REPOSITORY,
+  SESSION_REPOSITORY,
+  REFRESH_TOKEN_REPOSITORY,
+  DATABASE_HEALTH,
 ];
 
-@Global()
-@Module({
-  providers: [...postgresProviders],
-  exports: [
-    USER_REPOSITORY,
-    USER_ROLE_REPOSITORY,
-    SESSION_REPOSITORY,
-    REFRESH_TOKEN_REPOSITORY,
-    DATABASE_HEALTH,
-  ],
-})
-export class DatabaseModule implements OnModuleInit {
-  private readonly logger = new Logger(DatabaseModule.name);
-  constructor(
-    @Inject(ConfigService)
-    private readonly config: ConfigService<AppConfig, true>,
-  ) {}
+function postgresProviders(): Provider[] {
+  return [
+    postgresClientProvider,
+    PostgresShutdown,
+    { provide: USER_REPOSITORY, useClass: PgUserRepository },
+    { provide: USER_ROLE_REPOSITORY, useClass: PgUserRoleRepository },
+    { provide: SESSION_REPOSITORY, useClass: PgSessionRepository },
+    { provide: REFRESH_TOKEN_REPOSITORY, useClass: PgRefreshTokenRepository },
+    { provide: DATABASE_HEALTH, useClass: PgDatabaseHealthCheck },
+  ];
+}
 
-  onModuleInit(): void {
-    const provider = this.config.get('DATABASE_PROVIDER', { infer: true });
-    if (provider !== 'postgresql') {
+function mongoProviders(): Provider[] {
+  return [
+    mongoConnectionProvider,
+    mongoModelsProvider,
+    MongoShutdown,
+    { provide: USER_REPOSITORY, useClass: MongoUserRepository },
+    { provide: USER_ROLE_REPOSITORY, useClass: MongoUserRoleRepository },
+    { provide: SESSION_REPOSITORY, useClass: MongoSessionRepository },
+    { provide: REFRESH_TOKEN_REPOSITORY, useClass: MongoRefreshTokenRepository },
+    { provide: DATABASE_HEALTH, useClass: MongoDatabaseHealthCheck },
+  ];
+}
+
+@Global()
+@Module({})
+export class DatabaseModule {
+  static forRoot(): DynamicModule {
+    const raw = process.env.DATABASE_PROVIDER;
+    if (raw !== 'postgresql' && raw !== 'mongodb') {
       throw new Error(
-        `DATABASE_PROVIDER="${provider}" is not implemented yet. Only "postgresql" is wired.`,
+        `DATABASE_PROVIDER must be one of "postgresql" or "mongodb" — got "${raw ?? '(unset)'}". ` +
+          `Make sure your .env is loaded (import 'dotenv/config' in main.ts) before AppModule resolves its imports.`,
       );
     }
-    this.logger.log(`Database provider: ${provider}`);
+    const provider: SupportedProvider = raw;
+    Logger.log(`Database provider: ${provider}`, 'Database');
+
+    const providers =
+      provider === 'postgresql' ? postgresProviders() : mongoProviders();
+
+    return {
+      module: DatabaseModule,
+      providers,
+      exports: exportedTokens,
+    };
   }
 }

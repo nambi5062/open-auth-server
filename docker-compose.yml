@@ -19,10 +19,14 @@ services:
     ports:
       - "${PORT:-3004}:3004"
     depends_on:
+      # Both deps are `required: false` so they only take effect when the
+      # matching profile (postgres or mongo) is active. With no DB profile,
+      # `app` starts immediately and relies on an external DATABASE_URL.
       postgres:
         condition: service_healthy
-        # Only enforced when the `postgres` profile is active. When the user
-        # brings their own DB (no profile), `app` starts without waiting.
+        required: false
+      mongo:
+        condition: service_healthy
         required: false
 
   # =============================================================
@@ -63,46 +67,44 @@ services:
         required: false
 
   # =============================================================
-  # Placeholders — future DB providers
+  # MongoDB  (profile: mongo)
   # ─────────────────────────────────────────────────────────────
-  # When the app's data layer gains MySQL or MongoDB repositories,
-  # add the matching service block here with `profiles: ["mysql"]`
-  # or `["mongo"]`. The `app` service does NOT change — it picks
-  # its implementation from DATABASE_PROVIDER at boot.
+  # Configured as a SINGLE-NODE REPLICA SET so multi-document
+  # transactions work (required by the refresh-token rotation
+  # logic in MongoRefreshTokenRepository). The healthcheck both
+  # initiates the replica set on first start and verifies it
+  # thereafter — it's idempotent.
   #
-  # Example skeleton (uncomment + adapt when ready):
-  #
-  # mysql:
-  #   image: mysql:8
-  #   profiles: ["mysql"]
-  #   environment:
-  #     MYSQL_DATABASE: ${MYSQL_DATABASE:-openauth}
-  #     MYSQL_USER: ${MYSQL_USER:-openauth}
-  #     MYSQL_PASSWORD: ${MYSQL_PASSWORD:-openauth}
-  #     MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
-  #   volumes:
-  #     - mysql_data:/var/lib/mysql
-  #   healthcheck:
-  #     test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
-  #     interval: 5s
-  #     timeout: 3s
-  #     retries: 10
-  #
-  # mongo:
-  #   image: mongo:7
-  #   profiles: ["mongo"]
-  #   environment:
-  #     MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-openauth}
-  #     MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-openauth}
-  #   volumes:
-  #     - mongo_data:/data/db
-  #   healthcheck:
-  #     test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
-  #     interval: 5s
-  #     timeout: 3s
-  #     retries: 10
+  # Set in your .env:
+  #   DATABASE_PROVIDER=mongodb
+  #   DATABASE_URL=mongodb://mongo:27017/openauth?replicaSet=rs0&directConnection=true
+  # =============================================================
+  mongo:
+    image: mongo:7
+    profiles: ["mongo"]
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: >
+        mongosh --quiet --eval "
+        try { rs.status().ok }
+        catch (e) {
+          rs.initiate({_id:'rs0', members:[{_id:0, host:'mongo:27017'}]}).ok
+        }"
+      interval: 5s
+      timeout: 30s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  # =============================================================
+  # Placeholders — additional future DB providers
+  # ─────────────────────────────────────────────────────────────
+  # MySQL would slot in here under `profiles: ["mysql"]`. The
+  # `app` service does NOT change — it picks its implementation
+  # from DATABASE_PROVIDER at boot.
 
 volumes:
   pg_data:
-  # mysql_data:
-  # mongo_data:
+  mongo_data:
