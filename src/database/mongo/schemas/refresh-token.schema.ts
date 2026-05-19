@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { Schema } from 'mongoose';
+import { Schema, Types } from 'mongoose';
 
 export interface RefreshTokenDoc {
-  _id: string;
+  _id: Types.ObjectId;
   sessionId: string;
   tokenHash: string;
   parentId: string | null;
@@ -16,7 +15,6 @@ export interface RefreshTokenDoc {
 
 export const refreshTokenSchema = new Schema<RefreshTokenDoc>(
   {
-    _id: { type: String, default: () => randomUUID() },
     sessionId: { type: String, required: true, index: true },
     tokenHash: { type: String, required: true, unique: true, maxlength: 64 },
     parentId: { type: String, default: null },

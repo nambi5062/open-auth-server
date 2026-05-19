@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { Schema } from 'mongoose';
+import { Schema, Types } from 'mongoose';
 
 export interface UserDoc {
-  _id: string;
+  _id: Types.ObjectId;
   username: string | null;
   email: string | null;
   passwordHash: string | null;
@@ -14,7 +13,6 @@ export interface UserDoc {
 
 export const userSchema = new Schema<UserDoc>(
   {
-    _id: { type: String, default: () => randomUUID() },
     username: { type: String, default: null, maxlength: 50 },
     email: { type: String, default: null, maxlength: 255 },
     passwordHash: { type: String, default: null, maxlength: 255 },

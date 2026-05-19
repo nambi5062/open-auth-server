@@ -13,7 +13,7 @@ import type { UserDoc } from '../schemas/user.schema';
 
 function mapUser(doc: UserDoc): UserRow {
   return {
-    id: doc._id,
+    id: doc._id.toString(),
     username: doc.username,
     email: doc.email,
     passwordHash: doc.passwordHash,
@@ -81,9 +81,10 @@ export class MongoUserRepository implements IUserRepository {
           { session },
         );
         created = docs[0]?.toObject() as UserDoc;
+        const userIdStr = created._id.toString();
         await this.models.UserRole.updateOne(
-          { userId: created._id, role: input.defaultRole },
-          { $setOnInsert: { userId: created._id, role: input.defaultRole } },
+          { userId: userIdStr, role: input.defaultRole },
+          { $setOnInsert: { userId: userIdStr, role: input.defaultRole } },
           { upsert: true, session },
         );
       });

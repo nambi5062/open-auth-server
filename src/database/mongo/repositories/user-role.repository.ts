@@ -7,7 +7,7 @@ import type { UserRoleDoc } from '../schemas/user-role.schema';
 
 function mapUserRole(doc: UserRoleDoc): UserRoleRow {
   return {
-    id: doc._id,
+    id: doc._id.toString(),
     userId: doc.userId,
     role: doc.role,
     createdAt: doc.createdAt,

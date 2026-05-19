@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { Schema } from 'mongoose';
+import { Schema, Types } from 'mongoose';
 
 export interface SessionDoc {
-  _id: string;
+  _id: Types.ObjectId;
   userId: string;
   userAgent: string | null;
   createdAt: Date;
@@ -15,7 +14,6 @@ export interface SessionDoc {
 
 export const sessionSchema = new Schema<SessionDoc>(
   {
-    _id: { type: String, default: () => randomUUID() },
     userId: { type: String, required: true, index: true },
     userAgent: { type: String, default: null },
     lastUsedAt: { type: Date, required: true },

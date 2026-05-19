@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { Schema } from 'mongoose';
+import { Schema, Types } from 'mongoose';
 
 export interface UserRoleDoc {
-  _id: string;
+  _id: Types.ObjectId;
   userId: string;
   role: string;
   createdAt: Date;
@@ -11,7 +10,6 @@ export interface UserRoleDoc {
 
 export const userRoleSchema = new Schema<UserRoleDoc>(
   {
-    _id: { type: String, default: () => randomUUID() },
     userId: { type: String, required: true, index: true },
     role: { type: String, required: true, maxlength: 32 },
   },

@@ -14,7 +14,7 @@ import { mapSession } from './session.repository';
 
 function mapRefresh(doc: RefreshTokenDoc): RefreshTokenRow {
   return {
-    id: doc._id,
+    id: doc._id.toString(),
     sessionId: doc.sessionId,
     tokenHash: doc.tokenHash,
     parentId: doc.parentId,
@@ -90,7 +90,7 @@ export class MongoRefreshTokenRepository implements IRefreshTokenRepository {
             { $set: { revokedAt: new Date(), revokedReason: 'reuse_detected' } },
             { session },
           );
-          outcome = { kind: 'reuse_detected', sessionId: sessionDoc._id };
+          outcome = { kind: 'reuse_detected', sessionId: sessionDoc._id.toString() };
           return;
         }
 
@@ -116,7 +116,7 @@ export class MongoRefreshTokenRepository implements IRefreshTokenRepository {
             {
               sessionId: current.sessionId,
               tokenHash: input.newHash,
-              parentId: current._id,
+              parentId: current._id.toString(),
               issuedAt: now,
               expiresAt: input.newExpiresAt,
             },
@@ -127,7 +127,7 @@ export class MongoRefreshTokenRepository implements IRefreshTokenRepository {
 
         await this.models.RefreshToken.updateOne(
           { _id: current._id },
-          { $set: { replacedById: inserted._id } },
+          { $set: { replacedById: inserted._id.toString() } },
           { session },
         );
         const touched = await this.models.Session.findOneAndUpdate(

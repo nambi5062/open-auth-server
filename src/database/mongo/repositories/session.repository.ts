@@ -10,7 +10,7 @@ import type { SessionDoc } from '../schemas/session.schema';
 
 export function mapSession(doc: SessionDoc): SessionRow {
   return {
-    id: doc._id,
+    id: doc._id.toString(),
     userId: doc.userId,
     userAgent: doc.userAgent,
     createdAt: doc.createdAt,
